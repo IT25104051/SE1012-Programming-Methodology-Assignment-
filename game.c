@@ -2,185 +2,239 @@
 #include <stdlib.h>
 #include <time.h>
 
-#define MIN 5
-#define MAX 15
+#define MIN_GRID 5
+#define MAX_GRID 15
+#define MAX_PLAYERS 3
+
+#define EMPTY '.'
+#define WALL  '#'
+#define INTEL 'I'
+#define LIFE  'L'
+#define EXIT  'X'
 
 typedef struct {
     int x, y;
     int lives;
     int intel;
     int active;
+    char symbol;
 } Player;
 
-char** createGrid(int n);
-void freeGrid(char **grid, int n);
-void initializeMap(char **grid, int n, Player *p);
-void displayMap(char **grid, int n);
-void logMap(FILE *fp, char **grid, int n, Player *p);
-int validateMove(char move, Player *p, char **grid, int n);
-void updatePlayer(char move, Player *p, char **grid);
-int checkWin(Player *p, char **grid);
+typedef struct {
+    char **grid;
+    int size;
+    int playerCount;
+    Player players[MAX_PLAYERS];
+    FILE *logFile;
+} Game;
 
+/* ---------- Function Prototypes ---------- */
+Game* create_game(int size, int playerCount);
+void initialize_grid(Game *game);
+void place_players(Game *game);
+void place_items(Game *game);
+void display_game(Game *game);
+char get_input();
+int validate_move(Game *game, int pIndex, char move);
+void move_player(Game *game, int pIndex, char move);
+int check_win(Game *game, int pIndex);
+int count_active(Game *game);
+int next_active_player(Game *game, int current);
+void log_state(Game *game, int current, char move);
+void free_game(Game *game);
+
+/* ---------- MAIN ---------- */
 
 int main() {
-    int n;
+    int size, players;
+
     srand(time(NULL));
 
-    printf("Enter grid size (5 - 15): ");
-    scanf("%d", &n);
+    do {
+        printf("Enter grid size (5-15): ");
+        scanf("%d", &size);
+    } while (size < MIN_GRID || size > MAX_GRID);
 
-    if (n < MIN || n > MAX) {
-        printf("Invalid grid size!\n");
-        return 1;
-    }
+    do {
+        printf("Enter number of players (1-3): ");
+        scanf("%d", &players);
+    } while (players < 1 || players > 3);
 
-    char **grid = createGrid(n);
+    Game *game = create_game(size, players);
 
-    Player player;
-    player.lives = 3;
-    player.intel = 0;
-    player.active = 1;
+    int current = 0;
 
-    initializeMap(grid, n, &player);
+    while (1) {
 
-    FILE *logFile = fopen("game_log.txt", "w");
+        if (!game->players[current].active) {
+            current = next_active_player(game, current);
+            continue;
+        }
 
-    while (player.active) {
-        displayMap(grid, n);
+        display_game(game);
 
-        printf("Lives: %d | Intel: %d/3\n", player.lives, player.intel);
-        printf("Move (W/A/S/D) or Q to quit: ");
+        printf("\nPlayer %c Turn | Lives: %d | Intel: %d\n",
+               game->players[current].symbol,
+               game->players[current].lives,
+               game->players[current].intel);
 
-        char move;
-        scanf(" %c", &move);
+        char move = get_input();
 
         if (move == 'Q' || move == 'q') {
-            printf("You quit the game.\n");
-            break;
+            game->players[current].active = 0;
+            printf("Player %c quit.\n", game->players[current].symbol);
         }
-
-        if (!validateMove(move, &player, grid, n)) {
+        else if (!validate_move(game, current, move)) {
             printf("Invalid move! Life lost.\n");
-            player.lives--;
-        } else {
-            updatePlayer(move, &player, grid);
+            game->players[current].lives--;
+
+            if (game->players[current].lives <= 0) {
+                game->players[current].active = 0;
+                printf("Player %c eliminated.\n", game->players[current].symbol);
+            }
+        }
+        else {
+            move_player(game, current, move);
+
+            if (check_win(game, current)) {
+                display_game(game);
+                printf("\n🏆 Player %c WINS!\n", game->players[current].symbol);
+                break;
+            }
         }
 
-        logMap(logFile, grid, n, &player);
+        log_state(game, current, move);
 
-        if (player.lives <= 0) {
-            printf("You lost! No lives left.\n");
+        int active = count_active(game);
+        if (active == 1) {
+            for (int i = 0; i < game->playerCount; i++)
+                if (game->players[i].active)
+                    printf("\n🏆 Player %c wins (only survivor)!\n", game->players[i].symbol);
             break;
         }
 
-        if (checkWin(&player, grid)) {
-            displayMap(grid, n);
-            printf(" You WIN! Mission successful!\n");
+        if (active == 0) {
+            printf("\nAll players eliminated. Game Over.\n");
             break;
         }
+
+        current = next_active_player(game, current);
     }
 
-    fclose(logFile);
-    freeGrid(grid, n);
+    free_game(game);
     return 0;
 }
 
+/* ---------- FUNCTIONS ---------- */
 
-char** createGrid(int n) {
-    char **grid = malloc(n * sizeof(char*));
-    for (int i = 0; i < n; i++) {
-        grid[i] = malloc(n * sizeof(char));
-    }
-    return grid;
+Game* create_game(int size, int playerCount) {
+    Game *game = malloc(sizeof(Game));
+    game->size = size;
+    game->playerCount = playerCount;
+
+    game->grid = malloc(size * sizeof(char*));
+    for (int i = 0; i < size; i++)
+        game->grid[i] = malloc(size * sizeof(char));
+
+    initialize_grid(game);
+    place_players(game);
+    place_items(game);
+
+    game->logFile = fopen("spynet_log.txt", "w");
+
+    return game;
 }
 
-void freeGrid(char **grid, int n) {
-    for (int i = 0; i < n; i++)
-        free(grid[i]);
-    free(grid);
+void initialize_grid(Game *game) {
+    for (int i = 0; i < game->size; i++)
+        for (int j = 0; j < game->size; j++)
+            game->grid[i][j] = EMPTY;
 }
 
-void initializeMap(char **grid, int n, Player *p) {
-    for (int i = 0; i < n; i++)
-        for (int j = 0; j < n; j++)
-            grid[i][j] = '.';
+void place_players(Game *game) {
+    char symbols[3] = {'@', '&', '$'};
 
-    int placed = 0;
+    for (int i = 0; i < game->playerCount; i++) {
+        game->players[i].lives = 3;
+        game->players[i].intel = 0;
+        game->players[i].active = 1;
+        game->players[i].symbol = symbols[i];
 
-    /* Player */
-    while (1) {
-        int x = rand() % n;
-        int y = rand() % n;
-        if (grid[x][y] == '.') {
-            grid[x][y] = '@';
-            p->x = x;
-            p->y = y;
-            break;
+        while (1) {
+            int x = rand() % game->size;
+            int y = rand() % game->size;
+            if (game->grid[x][y] == EMPTY) {
+                game->grid[x][y] = symbols[i];
+                game->players[i].x = x;
+                game->players[i].y = y;
+                break;
+            }
         }
     }
+}
 
-    /* Intel (3) */
+void place_items(Game *game) {
+    int placed = 0;
+
+    /* Intel */
     while (placed < 3) {
-        int x = rand() % n;
-        int y = rand() % n;
-        if (grid[x][y] == '.') {
-            grid[x][y] = 'I';
+        int x = rand() % game->size;
+        int y = rand() % game->size;
+        if (game->grid[x][y] == EMPTY) {
+            game->grid[x][y] = INTEL;
             placed++;
         }
     }
 
-    /* Lives (2) */
+    /* Lives */
     placed = 0;
     while (placed < 2) {
-        int x = rand() % n;
-        int y = rand() % n;
-        if (grid[x][y] == '.') {
-            grid[x][y] = 'L';
+        int x = rand() % game->size;
+        int y = rand() % game->size;
+        if (game->grid[x][y] == EMPTY) {
+            game->grid[x][y] = LIFE;
             placed++;
         }
     }
 
     /* Walls */
-    for (int i = 0; i < n; i++) {
-        int x = rand() % n;
-        int y = rand() % n;
-        if (grid[x][y] == '.')
-            grid[x][y] = '#';
+    for (int i = 0; i < game->size; i++) {
+        int x = rand() % game->size;
+        int y = rand() % game->size;
+        if (game->grid[x][y] == EMPTY)
+            game->grid[x][y] = WALL;
     }
 
-    /* Extraction */
+    /* Exit */
     while (1) {
-        int x = rand() % n;
-        int y = rand() % n;
-        if (grid[x][y] == '.') {
-            grid[x][y] = 'X';
+        int x = rand() % game->size;
+        int y = rand() % game->size;
+        if (game->grid[x][y] == EMPTY) {
+            game->grid[x][y] = EXIT;
             break;
         }
     }
 }
 
-void displayMap(char **grid, int n) {
+void display_game(Game *game) {
     printf("\n");
-    for (int i = 0; i < n; i++) {
-        for (int j = 0; j < n; j++)
-            printf("%c ", grid[i][j]);
+    for (int i = 0; i < game->size; i++) {
+        for (int j = 0; j < game->size; j++)
+            printf("%c ", game->grid[i][j]);
         printf("\n");
     }
-    printf("\n");
 }
 
-void logMap(FILE *fp, char **grid, int n, Player *p) {
-    fprintf(fp, "Lives: %d  Intel: %d\n", p->lives, p->intel);
-    for (int i = 0; i < n; i++) {
-        for (int j = 0; j < n; j++)
-            fprintf(fp, "%c ", grid[i][j]);
-        fprintf(fp, "\n");
-    }
-    fprintf(fp, "----------------------\n");
+char get_input() {
+    char c;
+    printf("\nMove (W/A/S/D, Q=Quit): ");
+    scanf(" %c", &c);
+    return c;
 }
 
-int validateMove(char move, Player *p, char **grid, int n) {
-    int nx = p->x, ny = p->y;
+int validate_move(Game *game, int pIndex, char move) {
+    int nx = game->players[pIndex].x;
+    int ny = game->players[pIndex].y;
 
     if (move == 'W' || move == 'w') nx--;
     else if (move == 'S' || move == 's') nx++;
@@ -188,16 +242,17 @@ int validateMove(char move, Player *p, char **grid, int n) {
     else if (move == 'D' || move == 'd') ny++;
     else return 0;
 
-    if (nx < 0 || nx >= n || ny < 0 || ny >= n)
+    if (nx < 0 || nx >= game->size || ny < 0 || ny >= game->size)
         return 0;
 
-    if (grid[nx][ny] == '#')
+    if (game->grid[nx][ny] == WALL)
         return 0;
 
     return 1;
 }
 
-void updatePlayer(char move, Player *p, char **grid) {
+void move_player(Game *game, int pIndex, char move) {
+    Player *p = &game->players[pIndex];
     int nx = p->x, ny = p->y;
 
     if (move == 'W' || move == 'w') nx--;
@@ -205,23 +260,60 @@ void updatePlayer(char move, Player *p, char **grid) {
     else if (move == 'A' || move == 'a') ny--;
     else if (move == 'D' || move == 'd') ny++;
 
-    if (grid[nx][ny] == 'I') p->intel++;
-    if (grid[nx][ny] == 'L') p->lives++;
+    if (game->grid[nx][ny] == INTEL) p->intel++;
+    if (game->grid[nx][ny] == LIFE)  p->lives++;
 
-    grid[p->x][p->y] = '.';
-    grid[nx][ny] = '@';
+    game->grid[p->x][p->y] = EMPTY;
+    game->grid[nx][ny] = p->symbol;
 
     p->x = nx;
     p->y = ny;
 }
 
-int checkWin(Player *p, char **grid) {
-    if (grid[p->x][p->y] == 'X' && p->intel == 3)
+int check_win(Game *game, int pIndex) {
+    Player *p = &game->players[pIndex];
+    if (game->grid[p->x][p->y] == EXIT && p->intel >= 3)
         return 1;
-    if (grid[p->x][p->y] == 'X' && p->intel < 3) {
-        printf("Reached extraction without all intel! Eliminated.\n");
-        p->lives = 0;
-    }
     return 0;
+}
+
+int count_active(Game *game) {
+    int count = 0;
+    for (int i = 0; i < game->playerCount; i++)
+        if (game->players[i].active) count++;
+    return count;
+}
+
+int next_active_player(Game *game, int current) {
+    int next = (current + 1) % game->playerCount;
+    while (!game->players[next].active)
+        next = (next + 1) % game->playerCount;
+    return next;
+}
+
+void log_state(Game *game, int current, char move) {
+    if (!game->logFile) return;
+
+    fprintf(game->logFile, "Move: %c | Player: %c\n",
+            move, game->players[current].symbol);
+
+    for (int i = 0; i < game->size; i++) {
+        for (int j = 0; j < game->size; j++)
+            fprintf(game->logFile, "%c ", game->grid[i][j]);
+        fprintf(game->logFile, "\n");
+    }
+    fprintf(game->logFile, "---------------------\n");
+    fflush(game->logFile);
+}
+
+void free_game(Game *game) {
+    for (int i = 0; i < game->size; i++)
+        free(game->grid[i]);
+    free(game->grid);
+
+    if (game->logFile)
+        fclose(game->logFile);
+
+    free(game);
 }
 
